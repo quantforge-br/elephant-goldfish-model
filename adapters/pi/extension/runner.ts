@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Runs one persona in a new Pi process. The flags in ISOLATION_FLAGS are what make a reviewer a Goldfish: the
+// process gets no parent turns, no instruction files, and none of the user's extensions, skills or templates.
+
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { basename } from "node:path";
+import { type Persona, SUBAGENT_TOOL, toolsFor } from "./personas.ts";
+
+export const DEPTH_ENV = "EGM_PI_DEPTH";
+/** egm-bootstrap nests sub-orchestrators at most this deep. */
+export const MAX_DEPTH = 3;
+
+export const ISOLATION_FLAGS: readonly string[] = [
+  "--no-session", // no parent conversation
+  "-ne", // no discovered, configured or built-in extensions (so no MCP tools either)
+  "-ns", // no skills
+  "-np", // no prompt templates
+  "-nc", // no AGENTS.md or CLAUDE.md
+  "-na", // no project-local configuration
+];
+
+const KILL_GRACE_MS = 5000;
+
+export function currentDepth(env: NodeJS.ProcessEnv = process.env): number {
+  const depth = Number.parseInt(env[DEPTH_ENV] ?? "0", 10);
+  return Number.isInteger(depth) && depth > 0 ? depth : 0;
+}
+
+/** Tools for a persona that will run at `childDepth`. At the depth limit an orchestrator loses delegation. */
+export function childTools(persona: Persona, childDepth: number): string[] {
+  const tools = toolsFor(persona.kind);
+  return childDepth >= MAX_DEPTH ? tools.filter((tool) => tool !== SUBAGENT_TOOL) : tools;
+}
+
+export function buildTaskPrompt(bundleRoot: string, task: string): string {
+  return (
+    `EGM bundle root: ${bundleRoot}. ` +
+    "Resolve agents/, resources/, and docs/ against this root. " +
+    "Resolve user files and outputs against the project working directory.\n\n" +
+    `Task: ${task}`
+  );
+}
+
+export interface ChildSpec {
+  persona: Persona;
+  task: string;
+  bundleRoot: string;
+  /** File holding the persona text, passed to --append-system-prompt. */
+  promptFile: string;
+  /** This extension's entry file, loaded in children that may delegate. */
+  extensionEntry: string;
+  agentDir: string;
+  childDepth: number;
+  model?: string;
+  thinking?: string;
+}
+
+export function buildChildArgs(spec: ChildSpec): string[] {
+  const tools = childTools(spec.persona, spec.childDepth);
+  const args = ["--mode", "json", "-p", ...ISOLATION_FLAGS, "--agent-dir", spec.agentDir];
+  if (tools.includes(SUBAGENT_TOOL)) args.push("-e", spec.extensionEntry);
+  args.push("--tools", tools.join(","));
+  if (spec.model) args.push("--model", spec.model);
+  if (spec.thinking) args.push("--thinking", spec.thinking);
+  args.push("--append-system-prompt", spec.promptFile);
+  args.push(buildTaskPrompt(spec.bundleRoot, spec.task));
+  return args;
+}
+
+function addNumbers(target: Record<string, unknown>, source: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value === "number") {
+      target[key] = (typeof target[key] === "number" ? (target[key] as number) : 0) + value;
+    } else if (typeof value === "object" && value !== null) {
+      if (typeof target[key] !== "object" || target[key] === null) target[key] = {};
+      addNumbers(target[key] as Record<string, unknown>, value as Record<string, unknown>);
+    }
+  }
+}
+
+/** Reads the JSONL event stream of `pi --mode json` and keeps what the caller reports. */
+export class JsonlCollector {
+  turns = 0;
+  /** Text of the last assistant message that had any. */
+  finalText = "";
+  provider: string | undefined;
+  model: string | undefined;
+  stopReason: string | undefined;
+  errorMessage: string | undefined;
+  /** Sum of every assistant message's usage; undefined until one arrives. */
+  usage: Record<string, unknown> | undefined;
+  private buffer = "";
+
+  push(chunk: string): void {
+    const lines = chunk.split("\n");
+    lines[0] = this.buffer + lines[0];
+    this.buffer = lines.pop() ?? "";
+    for (const line of lines) this.processLine(line);
+  }
+
+  end(): void {
+    const rest = this.buffer;
+    this.buffer = "";
+    this.processLine(rest);
+  }
+
+  private processLine(line: string): void {
+    if (!line.trim()) return;
+    let event: { type?: unknown; message?: Record<string, unknown> };
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const message = event.message;
+    if (event.type !== "message_end" || !message || message.role !== "assistant") return;
+
+    this.turns++;
+    if (typeof message.provider === "string") this.provider = message.provider;
+    if (typeof message.model === "string") this.model = message.model;
+    this.stopReason = typeof message.stopReason === "string" ? message.stopReason : undefined;
+    this.errorMessage = typeof message.errorMessage === "string" ? message.errorMessage : undefined;
+    if (typeof message.usage === "object" && message.usage !== null) {
+      this.usage ??= {};
+      addNumbers(this.usage, message.usage as Record<string, unknown>);
+    }
+    const blocks = Array.isArray(message.content) ? message.content : [];
+    const text = blocks
+      .flatMap((block) => (block?.type === "text" && typeof block.text === "string" ? [block.text] : []))
+      .join("\n")
+      .trim();
+    if (text) this.finalText = text;
+  }
+}
+
+/** Runs at most `limit` tasks at once; the rest wait in order. */
+export class Semaphore {
+  private active = 0;
+  private readonly waiting: Array<() => void> = [];
+  private limit: number;
+
+  constructor(limit: number) {
+    this.limit = Math.max(1, limit);
+  }
+
+  setLimit(limit: number): void {
+    this.limit = Math.max(1, limit);
+    this.drain();
+  }
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.active >= this.limit) await new Promise<void>((resolve) => this.waiting.push(resolve));
+    else this.active++;
+    try {
+      return await task();
+    } finally {
+      this.active--;
+      this.drain();
+    }
+  }
+
+  private drain(): void {
+    while (this.active < this.limit && this.waiting.length > 0) {
+      this.active++;
+      this.waiting.shift()?.();
+    }
+  }
+}
+
+/** How to start another Pi like the one that is running. */
+export function piInvocation(args: string[]): { command: string; args: string[] } {
+  const script = process.argv[1];
+  // A Bun-compiled pi reports a virtual entry script; it is its own executable.
+  const isBunVirtualScript =
+    script !== undefined && (script.startsWith("/$bunfs/root/") || /^[A-Za-z]:[\\/]~BUN[\\/]root[\\/]/.test(script));
+  if (script && !isBunVirtualScript && existsSync(script)) return { command: process.execPath, args: [script, ...args] };
+  const isGenericRuntime = /^(node|bun)(\.exe)?$/.test(basename(process.execPath).toLowerCase());
+  return isGenericRuntime ? { command: "pi", args } : { command: process.execPath, args };
+}
+
+export type RunStatus = "completed" | "failed" | "aborted" | "timeout";
+
+export interface RunOptions {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  /** 0 means no limit. */
+  timeoutMs: number;
+  signal?: AbortSignal;
+  onProgress?: (collector: JsonlCollector) => void;
+}
+
+export interface RunOutcome {
+  status: RunStatus;
+  exitCode: number | null;
+  stderr: string;
+  collector: JsonlCollector;
+  errorMessage?: string;
+}
+
+export function runChild(options: RunOptions): Promise<RunOutcome> {
+  const collector = new JsonlCollector();
+  return new Promise<RunOutcome>((resolve) => {
+    let stderr = "";
+    let stopped: "aborted" | "timeout" | undefined;
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (outcome: Omit<RunOutcome, "stderr" | "collector">) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      clearTimeout(timeoutTimer);
+      options.signal?.removeEventListener("abort", onAbort);
+      resolve({ ...outcome, stderr, collector });
+    };
+
+    let proc: ReturnType<typeof spawn>;
+    try {
+      proc = spawn(options.command, options.args, {
+        cwd: options.cwd,
+        env: options.env,
+        shell: false,
+        // Print mode waits for piped stdin to end, so the child gets none.
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      finish({ status: "failed", exitCode: null, errorMessage: `Could not start Pi: ${(error as Error).message}` });
+      return;
+    }
+
+    const stop = (reason: "aborted" | "timeout") => {
+      if (settled || stopped || proc.exitCode !== null || proc.signalCode !== null) return;
+      stopped = reason;
+      proc.kill("SIGTERM");
+      killTimer = setTimeout(() => proc.kill("SIGKILL"), KILL_GRACE_MS);
+    };
+    const onAbort = () => stop("aborted");
+
+    proc.stdout?.on("data", (data: Buffer) => {
+      collector.push(data.toString());
+      options.onProgress?.(collector);
+    });
+    proc.stderr?.on("data", (data: Buffer) => {
+      stderr += data.toString();
+    });
+    proc.on("error", (error) => {
+      finish({ status: "failed", exitCode: null, errorMessage: `Could not start Pi: ${error.message}` });
+    });
+    proc.on("close", (code, terminationSignal) => {
+      collector.end();
+      if (stopped === "timeout") {
+        finish({ status: "timeout", exitCode: code, errorMessage: "Stopped at the reviewer timeout" });
+      } else if (stopped === "aborted" || collector.stopReason === "aborted") {
+        finish({ status: "aborted", exitCode: code, errorMessage: "Aborted" });
+      } else if (terminationSignal) {
+        finish({ status: "failed", exitCode: code, errorMessage: `Pi was terminated by ${terminationSignal}` });
+      } else if (code !== 0) {
+        finish({ status: "failed", exitCode: code, errorMessage: collector.errorMessage ?? `Pi exited with code ${code}` });
+      } else if (collector.stopReason === "error") {
+        finish({ status: "failed", exitCode: code, errorMessage: collector.errorMessage ?? "The model request failed" });
+      } else {
+        finish({ status: "completed", exitCode: code });
+      }
+    });
+
+    if (options.timeoutMs > 0) timeoutTimer = setTimeout(() => stop("timeout"), options.timeoutMs);
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}

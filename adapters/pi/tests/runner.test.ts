@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type Persona, type PersonaKind, SUBAGENT_TOOL } from "../extension/personas.ts";
+import {
+  buildChildArgs,
+  type ChildSpec,
+  childTools,
+  currentDepth,
+  DEPTH_ENV,
+  ISOLATION_FLAGS,
+  JsonlCollector,
+  MAX_DEPTH,
+  runChild,
+  Semaphore,
+} from "../extension/runner.ts";
+
+function persona(kind: PersonaKind): Persona {
+  return { name: `egm-${kind}`, description: "d", kind, filePath: `/egm/agents/${kind}.md`, systemPrompt: "Persona" };
+}
+
+function spec(kind: PersonaKind, overrides: Partial<ChildSpec> = {}): ChildSpec {
+  return {
+    persona: persona(kind),
+    task: "Mode: REVIEW. Read /work/design.md.",
+    bundleRoot: "/egm",
+    promptFile: "/tmp/persona.md",
+    extensionEntry: "/egm/adapters/pi/extension/index.ts",
+    agentDir: "/home/user/.pi/agent",
+    childDepth: 1,
+    ...overrides,
+  };
+}
+
+function toolList(args: string[]): string[] {
+  return args[args.indexOf("--tools") + 1].split(",");
+}
+
+test("a reviewer runs isolated, read-only and without this extension", () => {
+  const args = buildChildArgs(spec("reviewer", { model: "anthropic/claude-sonnet-5-5", thinking: "low" }));
+  assert.deepEqual(args.slice(0, 3), ["--mode", "json", "-p"]);
+  for (const flag of ["--no-session", "-ne", "-ns", "-np", "-nc", "-na"]) assert.ok(args.includes(flag), flag);
+  assert.deepEqual(toolList(args), ["read", "grep", "find", "ls"]);
+  assert.ok(!args.includes("-e"));
+  assert.equal(args[args.indexOf("--model") + 1], "anthropic/claude-sonnet-5-5");
+  assert.equal(args[args.indexOf("--thinking") + 1], "low");
+  assert.equal(args[args.indexOf("--append-system-prompt") + 1], "/tmp/persona.md");
+  assert.equal(args[args.indexOf("--agent-dir") + 1], "/home/user/.pi/agent");
+});
+
+test("the task carries the bundle root and comes last", () => {
+  const args = buildChildArgs(spec("reviewer"));
+  const prompt = args.at(-1) ?? "";
+  assert.ok(prompt.startsWith("EGM bundle root: /egm. "));
+  assert.ok(prompt.endsWith("Task: Mode: REVIEW. Read /work/design.md."));
+  assert.ok(!args.includes("--model"));
+  assert.ok(!args.includes("--thinking"));
+});
+
+test("orchestrators keep the isolation flags and load this extension to delegate", () => {
+  for (const kind of ["synthesizer", "bootstrap"] as const) {
+    const args = buildChildArgs(spec(kind));
+    for (const flag of ISOLATION_FLAGS) assert.ok(args.includes(flag), flag);
+    assert.equal(args[args.indexOf("-e") + 1], "/egm/adapters/pi/extension/index.ts");
+    assert.ok(toolList(args).includes(SUBAGENT_TOOL));
+  }
+  assert.ok(!toolList(buildChildArgs(spec("synthesizer"))).includes("bash"));
+  assert.ok(toolList(buildChildArgs(spec("bootstrap"))).includes("edit"));
+});
+
+test("an orchestrator at the depth limit cannot delegate", () => {
+  const args = buildChildArgs(spec("bootstrap", { childDepth: MAX_DEPTH }));
+  assert.ok(!toolList(args).includes(SUBAGENT_TOOL));
+  assert.ok(!args.includes("-e"));
+  assert.deepEqual(childTools(persona("reviewer"), MAX_DEPTH), ["read", "grep", "find", "ls"]);
+});
+
+test("depth comes from the environment and defaults to the top level", () => {
+  assert.equal(currentDepth({}), 0);
+  assert.equal(currentDepth({ [DEPTH_ENV]: "2" }), 2);
+  assert.equal(currentDepth({ [DEPTH_ENV]: "-1" }), 0);
+  assert.equal(currentDepth({ [DEPTH_ENV]: "abc" }), 0);
+});
+
+function assistantEvent(text: string, usage: object, extra: object = {}): string {
+  return JSON.stringify({
+    type: "message_end",
+    message: {
+      role: "assistant",
+      provider: "anthropic",
+      model: "claude-sonnet-5-5",
+      content: [{ type: "thinking", thinking: "..." }, ...(text ? [{ type: "text", text }] : [])],
+      usage,
+      stopReason: "stop",
+      ...extra,
+    },
+  });
+}
+
+test("the collector keeps the last assistant text and sums usage across split chunks", () => {
+  const collector = new JsonlCollector();
+  const stream = [
+    JSON.stringify({ type: "message_end", message: { role: "user", content: [{ type: "text", text: "Task" }] } }),
+    assistantEvent("Reading files.", { input: 10, output: 5, cost: { total: 0.25 } }),
+    "not json",
+    assistantEvent("", { input: 1, output: 1, cost: { total: 0.25 } }),
+    assistantEvent("Final report", { input: 4, output: 2, cost: { total: 0.5 } }),
+  ].join("\n");
+  const middle = Math.floor(stream.length / 2);
+  collector.push(stream.slice(0, middle));
+  collector.push(stream.slice(middle));
+  collector.end();
+
+  assert.equal(collector.turns, 3);
+  assert.equal(collector.finalText, "Final report");
+  assert.equal(collector.provider, "anthropic");
+  assert.equal(collector.model, "claude-sonnet-5-5");
+  assert.equal(collector.stopReason, "stop");
+  assert.deepEqual(collector.usage, { input: 15, output: 8, cost: { total: 1 } });
+});
+
+test("the semaphore never runs more tasks than its limit", async () => {
+  const semaphore = new Semaphore(2);
+  let active = 0;
+  let peak = 0;
+  const order: number[] = [];
+  await Promise.all(
+    [0, 1, 2, 3, 4].map((id) =>
+      semaphore.run(async () => {
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        order.push(id);
+        active--;
+      }),
+    ),
+  );
+  assert.equal(peak, 2);
+  assert.deepEqual(order, [0, 1, 2, 3, 4]);
+});
+
+const node = process.execPath;
+const baseRun = { command: node, cwd: process.cwd(), env: process.env, timeoutMs: 0 };
+
+test("a child that exits cleanly completes with its final text", async () => {
+  const script = `console.log(${JSON.stringify(assistantEvent("Report", { input: 1 }))})`;
+  const outcome = await runChild({ ...baseRun, args: ["-e", script] });
+  assert.equal(outcome.status, "completed");
+  assert.equal(outcome.collector.finalText, "Report");
+});
+
+test("a failing child reports its exit code and stderr", async () => {
+  const outcome = await runChild({ ...baseRun, args: ["-e", "console.error('no auth'); process.exit(3)"] });
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.exitCode, 3);
+  assert.match(outcome.stderr, /no auth/);
+  assert.match(outcome.errorMessage ?? "", /code 3/);
+});
+
+test("a child that reports a model error fails even with exit code 0", async () => {
+  const event = assistantEvent("", {}, { stopReason: "error", errorMessage: "overloaded" });
+  const outcome = await runChild({ ...baseRun, args: ["-e", `console.log(${JSON.stringify(event)})`] });
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.errorMessage, "overloaded");
+});
+
+test("a child is stopped at the timeout and on abort", async () => {
+  const sleep = ["-e", "setTimeout(() => {}, 60000)"];
+  const timedOut = await runChild({ ...baseRun, args: sleep, timeoutMs: 100 });
+  assert.equal(timedOut.status, "timeout");
+
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 100);
+  const aborted = await runChild({ ...baseRun, args: sleep, signal: controller.signal });
+  assert.equal(aborted.status, "aborted");
+});
+
+test("a command that cannot start fails without throwing", async () => {
+  const outcome = await runChild({ ...baseRun, command: "/nonexistent/egm-pi-binary", args: [] });
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.errorMessage ?? "", /Could not start Pi/);
+});
