@@ -1,10 +1,11 @@
 {
-  "name": "egm-pi",
+  "name": "@quantmind-br/pi-egm",
   "version": "0.2.0",
   "description": "Elephant-Goldfish Model for the Pi coding agent: the EGM skills, an isolated reviewer subagent tool, and a settings screen.",
   "type": "module",
   "license": "Apache-2.0",
   "keywords": ["pi-package", "pi", "egm", "design-review", "subagents"],
+  "publishConfig": { "access": "public" },
   "files": ["adapters/pi/extension/", "agents/", "resources/", "skills/", "docs/*.md"],
   "pi": {
     "extensions": ["./adapters/pi/extension/index.ts"],

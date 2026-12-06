@@ -32,17 +32,16 @@ To try the package without installing it, run `pi -e /absolute/path/to/elephant-
 
 ### npm package
 
-The root `package.json` is also an npm package, `egm-pi`, at the same version
-as `plugin.json`. It ships the extension, `skills/`, `agents/`, `resources/`,
-and the guides in `docs/`. Build the archive from the repository root:
+The root `package.json` is also the npm package `@quantmind-br/pi-egm`, at the
+same version as `plugin.json`. It ships the extension, `skills/`, `agents/`,
+`resources/`, and the guides in `docs/`. Install it from the npm registry:
 
 ```sh
-npm pack
+pi install npm:@quantmind-br/pi-egm
 ```
 
-This writes `egm-pi-<version>.tgz`. The package is not on the npm registry
-until someone publishes it with `npm publish`. After that, install it with
-`pi install npm:egm-pi`.
+To build the archive yourself, run `npm pack` from the repository root. It
+writes `quantmind-br-pi-egm-<version>.tgz`.
 
 ## Run a skill
 
