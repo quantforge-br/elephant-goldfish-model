@@ -1,10 +1,11 @@
 {
-  "name": "egm",
-  "private": true,
+  "name": "egm-pi",
+  "version": "0.2.0",
+  "description": "Elephant-Goldfish Model for the Pi coding agent: the EGM skills, an isolated reviewer subagent tool, and a settings screen.",
   "type": "module",
-  "description": "Pi package manifest for the Elephant-Goldfish Model. See docs/pi.md.",
   "license": "Apache-2.0",
-  "keywords": ["pi-package"],
+  "keywords": ["pi-package", "pi", "egm", "design-review", "subagents"],
+  "files": ["adapters/pi/extension/", "agents/", "resources/", "skills/", "docs/*.md"],
   "pi": {
     "extensions": ["./adapters/pi/extension/index.ts"],
     "skills": ["./skills"]

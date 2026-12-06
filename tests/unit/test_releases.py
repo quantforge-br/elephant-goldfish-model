@@ -31,7 +31,7 @@ def test_release_version_matches_source(release: dict) -> None:
 
 HOST_MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json",
                   ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json",
-                  ".plugin/plugin.json")
+                  ".plugin/plugin.json", "package.json")
 
 
 @pytest.mark.parametrize("drifted", HOST_MANIFESTS)

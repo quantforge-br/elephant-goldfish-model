@@ -12,7 +12,7 @@ from pack_plugin import build
 
 HOST_MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json",
                   ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json",
-                  ".plugin/plugin.json")
+                  ".plugin/plugin.json", "package.json")
 
 
 def version_for_tag(root: Path, tag: str) -> str:

@@ -40,14 +40,41 @@ def test_manifest_loads_the_extension_and_the_canonical_skills() -> None:
   assert names == EXPECTED_SKILLS
 
 
-def test_manifest_borrows_host_packages_and_declares_no_version() -> None:
-  assert MANIFEST["keywords"] == ["pi-package"]
+def test_manifest_borrows_host_packages_and_follows_the_egm_version() -> None:
+  # The gallery at pi.dev/packages lists npm packages with this keyword.
+  assert "pi-package" in MANIFEST["keywords"]
   assert MANIFEST["type"] == "module"
   assert MANIFEST["peerDependencies"] == dict.fromkeys(HOST_PACKAGES, "*")
   assert "dependencies" not in MANIFEST
-  # plugin.json holds the EGM version. A version here would be one more
-  # manifest for the release check to keep in step.
-  assert "version" not in MANIFEST
+  canonical = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
+  assert MANIFEST["version"] == canonical["version"]
+  assert MANIFEST["license"] == canonical["license"]
+
+
+def test_npm_package_ships_what_the_skills_read() -> None:
+  # The skills read agents/, resources/ and the harness guides at run time.
+  assert MANIFEST["files"] == [
+      "adapters/pi/extension/", "agents/", "resources/", "skills/", "docs/*.md"
+  ]
+  npm = shutil.which("npm")
+  if npm is None:
+    pytest.skip("npm is not installed")
+  result = subprocess.run(
+      [npm, "pack", "--dry-run", "--json", "--ignore-scripts"],
+      capture_output=True, text=True, timeout=120, cwd=ROOT,
+  )
+  assert result.returncode == 0, result.stderr
+  packed = {entry["path"] for entry in json.loads(result.stdout)[0]["files"]}
+  expected = {"package.json", "LICENSE", "docs/harnesses.md", "docs/pi.md"}
+  for folder in ("agents", "resources", "skills", "adapters/pi/extension"):
+    expected |= {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / folder).rglob("*") if path.is_file()
+    }
+  assert expected <= packed
+  outside = ("tests/", "adapters/pi/tests/", "adapters/opencode/", "site/",
+             "scripts/", "docs/designs/", ".")
+  assert not [path for path in packed if path.startswith(outside)]
 
 
 def test_adapter_copies_no_persona_or_skill_text() -> None:

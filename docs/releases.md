@@ -14,8 +14,9 @@ paths, and report formats. Do not change published artifacts under the same tag.
 ## Prepare a candidate
 
 1. Update `plugin.json` and every host manifest (`.claude-plugin/plugin.json`,
-   `.codex-plugin/plugin.json`, `.cursor-plugin/plugin.json`, and
-   `.plugin/plugin.json`) to the same version in a reviewed PR.
+   `.codex-plugin/plugin.json`, `.cursor-plugin/plugin.json`,
+   `.plugin/plugin.json`, and the Pi `package.json`) to the same version in a
+   reviewed PR.
    `scripts/prepare_release.py` rejects a tag when any of them differs.
 2. Run `pytest tests/unit`. Include any migration notes in the PR.
 3. A version change in `plugin.json` on `main` starts **Prepare draft release**.

@@ -30,6 +30,20 @@ skill twice and keeps the first copy.
 
 To try the package without installing it, run `pi -e /absolute/path/to/elephant-goldfish-model`.
 
+### npm package
+
+The root `package.json` is also an npm package, `egm-pi`, at the same version
+as `plugin.json`. It ships the extension, `skills/`, `agents/`, `resources/`,
+and the guides in `docs/`. Build the archive from the repository root:
+
+```sh
+npm pack
+```
+
+This writes `egm-pi-<version>.tgz`. The package is not on the npm registry
+until someone publishes it with `npm publish`. After that, install it with
+`pi install npm:egm-pi`.
+
 ## Run a skill
 
 Pi registers one command per skill:
