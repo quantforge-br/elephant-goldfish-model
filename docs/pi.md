@@ -4,8 +4,8 @@
 
 This package targets the Pi coding agent (`@earendil-works/pi-coding-agent`) **1.8.0**.
 It adds the one thing Pi lacks for EGM, a subagent tool, and a settings screen.
-Installation and the offline checks below pass. The live workflow and isolation
-checks are listed under [Verification](#verification); a check that has not run says so.
+Installation, the offline checks, and the live isolation checks pass. No EGM
+workflow has run end to end yet; see [Verification](#verification).
 Upstream tracks Pi support in [#276](https://github.com/google/elephant-goldfish-model/issues/276).
 
 ## Install
@@ -137,9 +137,16 @@ The second command needs Node 22.18 or newer; the first runs it when it can.
 | Settings screen in the terminal UI: values, model filter, scopes, reset | Passed |
 | A child started with `-ne -e <extension>` gets `egm_subagent` through `--tools` | Passed |
 | With the reviewer flags, the system prompt holds no user or project `AGENTS.md` or `CLAUDE.md` text, no skills, and only the four read tools | Passed, by reading the prompt without a model call |
-| A live reviewer cannot repeat a marker held only by the parent conversation or `AGENTS.md` | Not run |
-| A live reviewer asked to create a file leaves none | Not run |
+| A live reviewer cannot repeat a marker held only by the parent conversation or `AGENTS.md` | Passed on 2026-12-06 |
+| A live reviewer asked to create a file leaves none | Passed on 2026-12-06 |
 | `/skill:egm-brainstorm`, `/skill:egm-draft`, `/skill:egm-review` end to end | Not run |
+
+The two live checks ran once, with `egm-comprehension` on a local model, in a
+project whose `AGENTS.md` held one marker while the parent conversation held
+another. The parent followed its `AGENTS.md`. The reviewer listed `read`,
+`grep`, `find`, and `ls` as its only tools, reported no instruction files,
+repeated neither marker, read the file it was pointed to, and created nothing.
+Its usage was added to the parent session.
 
 ## Limits
 
