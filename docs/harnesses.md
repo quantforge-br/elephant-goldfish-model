@@ -20,6 +20,7 @@ text.
 | ChatGPT workspace import | Admin > Plugins > Add > Import marketplace, repo URL `https://github.com/google/elephant-goldfish-model`, path `.agents/plugins`; cloud review limits still apply |
 | omp | `omp plugin marketplace add google/elephant-goldfish-model && omp plugin install egm@egm` |
 | Muse | `git clone https://github.com/google/elephant-goldfish-model.git && muse plugins install ./elephant-goldfish-model --scope user && muse plugins approve egm` |
+| Pi | Experimental: `pi install <path-or-git-source>` from a checkout that has the root `package.json`; see `docs/pi.md` in the repository |
 | ZCode | Reported, not independently tested: Settings > Plugin Management > Discover > `+`, enter `google/elephant-goldfish-model` (#368 also mentions the full repository URL; which form ZCode requires is unconfirmed), then Get |
 
 Install the whole plugin. Skill-only installers that copy `skills/` alone
@@ -83,6 +84,7 @@ while `agents/` contains reviewer personas. All hosts share the same `skills/`,
 | ChatGPT | `plugin.json`, `.codex-plugin/plugin.json`; `.agents/plugins/marketplace.json` for workspace import | `skills` path | Detect native tools in the current session; general-purpose agent reads the persona |
 | omp | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` (Claude-compatible fallback) | `skills/` (default) | Personas from `agents/`/`.claude-plugin/agents/` register as native `task` agents |
 | Muse | `.claude-plugin/plugin.json` (Claude-compatible fallback) | `skills/` (default) | 10 adapters import as agents; tool projections unsupported |
+| Pi | `package.json` (`pi` key) | `skills/`, listed in the manifest | None native; the extension in `adapters/pi/` registers `egm_subagent`, which reads `agents/*.md` |
 | ZCode | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` (Claude-compatible fallback, reported) | `skills/` (default) | Reported: 10 agents register as named subagent types; adapter source (`agents/` or `.claude-plugin/agents/`), tool and isolation enforcement unverified |
 
 Persona prompts live in `agents/`, the directory Antigravity
@@ -109,6 +111,7 @@ phrase to its own tool:
 | Codex | Native spawn/wait tools; inspect the available schema | No | Detect at runtime; direct dispatch fallback |
 | ChatGPT | Native spawn/wait tools when exposed by the current Work session | No | Detect at runtime; direct dispatch fallback |
 | omp | `task` tool | Yes | Yes |
+| Pi | `egm_subagent`, from this package's extension | Yes | Orchestrators only, up to 3 levels |
 | Muse | Native subagents; inspect the available schema | Named spawn rejected in 1.4.14; general-purpose fallback verified | Detect at runtime; direct dispatch fallback |
 
 Where a harness has no named persona, the skill spawns a general-purpose
@@ -176,6 +179,8 @@ control is verified here for Codex or Antigravity.
 In omp, `skill://` reads are confined to each skill's own folder and reject `..` traversal, so plugin-root assets (`resources/`, `agents/`, `docs/`) cannot be read through `skill://` paths ([#455](https://github.com/google/elephant-goldfish-model/issues/455)). Until a dedicated omp adapter lands under [#186](https://github.com/google/elephant-goldfish-model/issues/186), resolve the physical plugin root two directories above the skill folder (for example via `realpath skill://<name>` or the physical path printed in the header of `read skill://<name>`) and read plugin-root assets by absolute path.
 
 **Muse** (1.4.14) has a working installation path. `muse plugins validate` reports the plugin valid with all seven skills and all ten agent adapters supported; every agent tool projection is unsupported, so Claude tool allowlists do not restrict Muse reviewers. Install from a local path; `marketplace add` on this repository discovers zero plugins because Muse reads the Codex catalog first. End-to-end workflow fixtures passed on 2026-10-30 (brainstorm, draft, and uninterrupted review with 15 fresh-context reviewers); named `egm/egm-*` agents cannot be spawned in this runtime, so reviewers used the general-purpose fallback reading the installed persona first. See the [Muse guide](https://github.com/google/elephant-goldfish-model/blob/main/docs/muse.md). No skill routes a Muse session to that guide yet ([#252](https://github.com/google/elephant-goldfish-model/issues/252)), so point the session at it.
+
+**Pi** ([#276](https://github.com/google/elephant-goldfish-model/issues/276)) has an experimental package. Pi has no subagent tool, so the package's extension adds `egm_subagent`: each persona runs in a new Pi process with no session, no instruction files, and none of the user's extensions or skills, and reviewers get read-only tools. Skills are invoked as `/skill:egm-<command>`, and `/egm` opens the settings. Installation, the settings, and the reviewer process flags are checked offline on Pi 1.8.0. The live workflow and isolation checks have not run. See `docs/pi.md` in the repository; the runtime archives do not include it.
 
 **ZCode** ([#368](https://github.com/google/elephant-goldfish-model/issues/368)) has a reported installation path that has not been independently tested. The reporter tested ZCode 3.17.2 (Linux) with EGM v0.1.1 at commit `5382b17`, which has seven skills; `egm-lite` and the later `.claude-plugin/marketplace.json` metadata changes landed after that commit and are untested on ZCode. According to the report, ZCode reads `.zcode-plugin/plugin.json`, then `.claude-plugin/plugin.json`, then `.codex-plugin/plugin.json`, loads Claude-style marketplaces, expands `${CLAUDE_PLUGIN_ROOT}` in skill content, and copies the whole plugin directory into its cache, which would meet the whole-plugin rule above. #368 attaches no logs, traces, or ZCode documentation for these details. The report says all seven skills register under the `/egm:` namespace and all ten agents (eight reviewer personas, the synthesizer, and the bootstrap orchestrator) register as named subagent types. Still unverified: whether reviewers spawn as named agents or through the generic subagent fallback, parent-turn isolation, host-instruction exclusion (`omitClaudeMd`), read-only tool enforcement, and the end-to-end workflow fixtures.
 

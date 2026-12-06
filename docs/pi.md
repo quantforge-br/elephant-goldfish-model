@@ -1,0 +1,151 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Pi integration (experimental)
+
+This package targets the Pi coding agent (`@earendil-works/pi-coding-agent`) **1.8.0**.
+It adds the one thing Pi lacks for EGM, a subagent tool, and a settings screen.
+Installation and the offline checks below pass. The live workflow and isolation
+checks are listed under [Verification](#verification); a check that has not run says so.
+Upstream tracks Pi support in [#276](https://github.com/google/elephant-goldfish-model/issues/276).
+
+## Install
+
+Install from a checkout of this repository, or from a git remote that holds it:
+
+```sh
+pi install /absolute/path/to/elephant-goldfish-model
+pi install git:github.com/<owner>/elephant-goldfish-model
+```
+
+Add `-l` to install for one project only. Pi reads the root `package.json`,
+which loads the eight skills in `skills/` and the extension in
+`adapters/pi/extension/`. The extension has no dependencies and no build step.
+
+Install the whole repository. The skills read `agents/` and `resources/` at run
+time, so a copy of `skills/` alone does not work.
+
+If the repository was installed before it had a `package.json`, remove that
+entry first (`pi list`, then `pi remove <source>`). Otherwise Pi finds each
+skill twice and keeps the first copy.
+
+To try the package without installing it, run `pi -e /absolute/path/to/elephant-goldfish-model`.
+
+## Run a skill
+
+Pi registers one command per skill:
+
+```text
+/skill:egm-brainstorm
+/skill:egm-draft
+/skill:egm-review docs/designs/my_feature.md
+```
+
+The skills set `disable-model-invocation`, so Pi runs them only when you type
+the command.
+
+## Delegation
+
+Pi has no subagent tool. The extension registers one, `egm_subagent`, and the
+skills use it wherever they say "spawn a subagent". It accepts the ten persona
+names in `agents/*.md` (`egm-zoom-out`, `egm-design`, and so on) and reads each
+persona file when it runs. No persona text is copied into the adapter.
+
+Each run is a new Pi process, started with these flags:
+
+| Flag | Effect |
+| --- | --- |
+| `--no-session` | No turns from the parent conversation |
+| `-nc` | No `AGENTS.md` or `CLAUDE.md`, from the project or the user |
+| `-ne` | No user, project, or built-in extensions, so no MCP tools |
+| `-ns`, `-np` | No skills and no prompt templates |
+| `-na` | No project-local Pi configuration |
+
+The persona text is appended to Pi's system prompt. The task you see in the
+tool call is everything else the persona receives, so a skill must pass the
+mode, the file paths, and the report format.
+
+| Persona | Tools |
+| --- | --- |
+| The eight reviewers | `read`, `grep`, `find`, `ls` |
+| `egm-synthesizer` | The reviewer tools, `write`, and `egm_subagent` |
+| `egm-bootstrap-orchestrator` | The reviewer tools, `bash`, `write`, `edit`, and `egm_subagent` |
+
+A reviewer cannot write, run commands, or delegate. The two orchestrators may
+delegate, up to three levels below the session. A run that would go deeper is
+refused, and the skill falls back to direct dispatch.
+
+A persona runs in the project working directory with the same Pi credentials
+as the session. Its model usage is added to the session totals.
+
+## Settings
+
+Type `/egm` to open the settings screen. Each change is saved as you make it.
+
+| Setting | Key | Default | Range |
+| --- | --- | --- | --- |
+| Artifact directory | `artifactDirectory` | Working directory | A path |
+| Max parallel personas | `maxParallel` | 4 | 1 to 8 |
+| Persona timeout, in minutes | `timeoutMinutes` | 20 | 0 to 120; 0 means no limit |
+| Review-loop round cap | `reviewLoopMaxRounds` | 5 | 1 to 10 |
+| Default model | `defaults.model` | The session's model | `provider/id` |
+| Default thinking level | `defaults.thinking` | The session's level | `off` to `max` |
+| Persona model | `personas.<name>.model` | The default model | `provider/id` |
+| Persona thinking level | `personas.<name>.thinking` | The default level | `off` to `max` |
+| Reviewer on or off | `personas.<name>.enabled` | `on` | Reviewers only |
+
+Settings have two scopes. The global file is `egm.json` in the Pi agent
+directory (`~/.pi/agent/` by default). The project file is `.pi/egm.json`; Pi
+reads it only in a trusted project. A project value wins over a global one.
+Press Tab on the screen to switch scope. A key that the scope leaves unset
+shows the value it inherits and where that value comes from.
+
+The same settings have text commands, which also work outside the terminal UI:
+
+```text
+/egm show
+/egm set maxParallel 2
+/egm set personas.egm-style.enabled off
+/egm set --project artifactDirectory .dev/docs
+/egm unset defaults.model
+/egm reset --project
+```
+
+Three settings reach the skills as lines added to your `/skill:egm-*` request:
+the [artifact directory](harnesses.md#artifact-directory), the round cap, and
+the list of reviewers that are off. Only values that differ from the default
+are added. An `EGM artifact directory:` line that you type wins over the saved one.
+
+A disabled reviewer does not run. If a skill asks for it, the tool answers that
+it is disabled, and the skill records it as `not run`. This weakens a review:
+the stages in `egm-review` expect every reviewer they list.
+
+## Verification
+
+Run the offline checks from the repository root:
+
+```sh
+python -m pytest tests/unit/test_pi_adapter.py
+node --test "adapters/pi/tests/*.test.ts"
+```
+
+The second command needs Node 22.18 or newer; the first runs it when it can.
+
+| Check | Result on Pi 1.8.0 |
+| --- | --- |
+| Package loads; eight skills, `/egm`, and `egm_subagent` register | Passed |
+| `/egm` text commands over RPC, against an empty agent directory | Passed |
+| Settings screen in the terminal UI: values, model filter, scopes, reset | Passed |
+| A child started with `-ne -e <extension>` gets `egm_subagent` through `--tools` | Passed |
+| With the reviewer flags, the system prompt holds no user or project `AGENTS.md` or `CLAUDE.md` text, no skills, and only the four read tools | Passed, by reading the prompt without a model call |
+| A live reviewer cannot repeat a marker held only by the parent conversation or `AGENTS.md` | Not run |
+| A live reviewer asked to create a file leaves none | Not run |
+| `/skill:egm-brainstorm`, `/skill:egm-draft`, `/skill:egm-review` end to end | Not run |
+
+## Limits
+
+- A reviewer's read tools are not confined to the project. It can read any
+  file the user can.
+- The isolation flags belong to Pi 1.8.0. Check them again on a newer Pi.
+- A persona's task travels as one command-line argument, so very long tasks
+  can exceed the operating system's limit. Pass file paths, not file contents.
+- Windows is untested.
