@@ -3,7 +3,8 @@
 // EGM settings for Pi: the stored shape, how the global and project files combine, and what a persona ends up with.
 // No Pi imports, so this module also runs under `node --test`.
 
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
@@ -173,4 +174,187 @@ export function effectivePersona(settings: ResolvedSettings, name: string, isRev
     model: persona.model ?? settings.defaults.model,
     thinking: persona.thinking ?? settings.defaults.thinking,
   };
+}
+
+export function isEmptySettings(settings: EgmSettings): boolean {
+  return Object.keys(sanitizeSettings(settings)).length === 0;
+}
+
+/** Writes through a temporary file. A scope that sets nothing has no file. */
+export function writeSettingsFile(path: string, settings: EgmSettings): void {
+  const clean = sanitizeSettings(settings);
+  if (Object.keys(clean).length === 0) {
+    rmSync(path, { force: true });
+    return;
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(clean, null, 2)}\n`, "utf8");
+  renameSync(temporary, path);
+}
+
+/** Persona names a key may refer to. Only reviewers accept `enabled`. */
+export interface PersonaNames {
+  all: readonly string[];
+  reviewers: readonly string[];
+}
+
+const PERSONA_FIELDS = ["enabled", "model", "thinking"] as const;
+type PersonaField = (typeof PERSONA_FIELDS)[number];
+
+type ParsedKey =
+  | { kind: "artifactDirectory" }
+  | { kind: "number"; key: NumberSetting }
+  | { kind: "default"; field: "model" | "thinking" }
+  | { kind: "persona"; name: string; field: PersonaField };
+
+/** Every key `/egm set` accepts, in display order. */
+export function settingKeys(names: PersonaNames): string[] {
+  const keys = ["artifactDirectory", ...Object.keys(NUMBER_SETTINGS), "defaults.model", "defaults.thinking"];
+  for (const name of names.all) {
+    for (const field of PERSONA_FIELDS) {
+      if (field !== "enabled" || names.reviewers.includes(name)) keys.push(`personas.${name}.${field}`);
+    }
+  }
+  return keys;
+}
+
+function parseKey(key: string, names: PersonaNames): ParsedKey {
+  if (key === "artifactDirectory") return { kind: "artifactDirectory" };
+  if (key in NUMBER_SETTINGS) return { kind: "number", key: key as NumberSetting };
+  if (key === "defaults.model" || key === "defaults.thinking") {
+    return { kind: "default", field: key === "defaults.model" ? "model" : "thinking" };
+  }
+  const persona = /^personas\.([^.]+)\.([^.]+)$/.exec(key);
+  if (persona) {
+    const [, name, field] = persona;
+    if (!names.all.includes(name)) throw new Error(`Unknown persona ${name}. Personas: ${names.all.join(", ")}.`);
+    if (!(PERSONA_FIELDS as readonly string[]).includes(field)) {
+      throw new Error(`Unknown persona field ${field}. Fields: ${PERSONA_FIELDS.join(", ")}.`);
+    }
+    if (field === "enabled" && !names.reviewers.includes(name)) {
+      throw new Error(`${name} cannot be disabled; only reviewers can.`);
+    }
+    return { kind: "persona", name, field: field as PersonaField };
+  }
+  throw new Error(`Unknown setting ${key}. Run /egm show for the list.`);
+}
+
+function parseModel(value: string): string {
+  if (!/^[^\s/]+\/\S+$/.test(value)) throw new Error(`A model is written provider/id, for example anthropic/claude-sonnet-5-5.`);
+  return value;
+}
+
+function parseThinking(value: string): ThinkingLevel {
+  if (!isThinkingLevel(value)) throw new Error(`Thinking must be one of: ${THINKING_LEVELS.join(", ")}.`);
+  return value;
+}
+
+function parseBoolean(value: string): boolean {
+  if (["true", "on", "yes"].includes(value)) return true;
+  if (["false", "off", "no"].includes(value)) return false;
+  throw new Error("Use on or off.");
+}
+
+/** Returns a copy of `settings` with `key` set from its text form. Throws an Error that explains a bad key or value. */
+export function setSetting(settings: EgmSettings, key: string, rawValue: string, names: PersonaNames): EgmSettings {
+  const parsed = parseKey(key, names);
+  const value = rawValue.trim();
+  if (!value) throw new Error(`${key} needs a value. Use /egm unset ${key} to clear it.`);
+  const next = structuredClone(settings);
+  switch (parsed.kind) {
+    case "artifactDirectory":
+      next.artifactDirectory = value;
+      break;
+    case "number": {
+      const { min, max } = NUMBER_SETTINGS[parsed.key];
+      const number = Number(value);
+      if (!Number.isInteger(number) || number < min || number > max) {
+        throw new Error(`${key} must be a whole number from ${min} to ${max}.`);
+      }
+      next[parsed.key] = number;
+      break;
+    }
+    case "default":
+      if (parsed.field === "model") next.defaults = { ...next.defaults, model: parseModel(value) };
+      else next.defaults = { ...next.defaults, thinking: parseThinking(value) };
+      break;
+    case "persona": {
+      const persona: PersonaSettings = { ...next.personas?.[parsed.name] };
+      if (parsed.field === "enabled") persona.enabled = parseBoolean(value);
+      else if (parsed.field === "model") persona.model = parseModel(value);
+      else persona.thinking = parseThinking(value);
+      next.personas = { ...next.personas, [parsed.name]: persona };
+      break;
+    }
+  }
+  return next;
+}
+
+/** Returns a copy of `settings` without `key`, so the next layer decides it again. */
+export function unsetSetting(settings: EgmSettings, key: string, names: PersonaNames): EgmSettings {
+  const parsed = parseKey(key, names);
+  const next = structuredClone(settings);
+  switch (parsed.kind) {
+    case "artifactDirectory":
+      delete next.artifactDirectory;
+      break;
+    case "number":
+      delete next[parsed.key];
+      break;
+    case "default":
+      delete next.defaults?.[parsed.field];
+      break;
+    case "persona":
+      delete next.personas?.[parsed.name]?.[parsed.field];
+      break;
+  }
+  return sanitizeSettings(next);
+}
+
+/** The text form of `key` in one settings file, or undefined when that file leaves it unset. */
+export function getSetting(settings: EgmSettings, key: string, names: PersonaNames): string | undefined {
+  const parsed = parseKey(key, names);
+  let value: string | number | boolean | undefined;
+  switch (parsed.kind) {
+    case "artifactDirectory":
+      value = settings.artifactDirectory;
+      break;
+    case "number":
+      value = settings[parsed.key];
+      break;
+    case "default":
+      value = settings.defaults?.[parsed.field];
+      break;
+    case "persona":
+      value = settings.personas?.[parsed.name]?.[parsed.field];
+      break;
+  }
+  if (value === undefined) return undefined;
+  return typeof value === "boolean" ? (value ? "on" : "off") : String(value);
+}
+
+export type Scope = "global" | "project";
+
+export interface SettingRow {
+  key: string;
+  /** Undefined when no file sets the key and it has no built-in value: the session decides. */
+  value?: string;
+  source: Scope | "default";
+}
+
+function builtInValue(key: string): string | undefined {
+  if (key in NUMBER_SETTINGS) return String(NUMBER_SETTINGS[key as NumberSetting].fallback);
+  return key.endsWith(".enabled") ? "on" : undefined;
+}
+
+/** One row per key with its effective value and the layer that set it. */
+export function settingRows(global: EgmSettings, project: EgmSettings | undefined, names: PersonaNames): SettingRow[] {
+  return settingKeys(names).map((key): SettingRow => {
+    const projectValue = project ? getSetting(project, key, names) : undefined;
+    if (projectValue !== undefined) return { key, value: projectValue, source: "project" };
+    const globalValue = getSetting(global, key, names);
+    if (globalValue !== undefined) return { key, value: globalValue, source: "global" };
+    return { key, value: builtInValue(key), source: "default" };
+  });
 }
