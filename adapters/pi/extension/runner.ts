@@ -116,6 +116,14 @@ function addNumbers(target: Record<string, unknown>, source: Record<string, unkn
   }
 }
 
+/** Usage that the persona recorded for a persona it started. */
+export interface NestedUsage {
+  provider: string;
+  model: string;
+  usage: Record<string, unknown>;
+  note?: string;
+}
+
 /** Reads the JSONL event stream of `pi --mode json` and keeps what the caller reports. */
 export class JsonlCollector {
   turns = 0;
@@ -129,6 +137,8 @@ export class JsonlCollector {
   errorMessage: string | undefined;
   /** Sum of every assistant message's usage; undefined until one arrives. */
   usage: Record<string, unknown> | undefined;
+  /** One entry per persona run below this one, however deep. Not part of `usage`. */
+  nestedUsage: NestedUsage[] = [];
   private buffer = "";
 
   push(chunk: string): void {
@@ -146,13 +156,27 @@ export class JsonlCollector {
 
   private processLine(line: string): void {
     if (!line.trim()) return;
-    let event: { type?: unknown; message?: Record<string, unknown> } | null;
+    let event: { type?: unknown; message?: Record<string, unknown>; entry?: Record<string, unknown> } | null;
     try {
       event = JSON.parse(line);
     } catch {
       return;
     }
     if (typeof event !== "object" || event === null) return;
+    if (event.type === "entry_appended") {
+      // An orchestrator persona records the usage of the personas it starts as session entries.
+      const entry = event.entry;
+      if (typeof entry !== "object" || entry === null || entry.type !== "usage") return;
+      if (typeof entry.provider !== "string" || typeof entry.model !== "string") return;
+      if (typeof entry.usage !== "object" || entry.usage === null) return;
+      this.nestedUsage.push({
+        provider: entry.provider,
+        model: entry.model,
+        usage: entry.usage as Record<string, unknown>,
+        note: typeof entry.note === "string" ? entry.note : undefined,
+      });
+      return;
+    }
     const message = event.message;
     if (event.type !== "message_end" || typeof message !== "object" || message === null || message.role !== "assistant") return;
 

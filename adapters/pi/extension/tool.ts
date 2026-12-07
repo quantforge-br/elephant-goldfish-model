@@ -216,6 +216,16 @@ export function registerSubagentTool(pi: ExtensionAPI, deps: ToolDependencies): 
               note: persona.name,
             });
           }
+          // Without this the session totals would stop at the orchestrator and miss the personas below it.
+          for (const nested of collector.nestedUsage) {
+            pi.appendUsage({
+              kind: "subagent",
+              provider: nested.provider,
+              model: nested.model,
+              usage: nested.usage as unknown as UsageRecord["usage"],
+              note: nested.note,
+            });
+          }
           emitUpdate();
 
           if (outcome.status === "completed") {

@@ -145,6 +145,23 @@ test("the collector skips lines that are not event objects", () => {
   assert.equal(collector.finalText, "Report");
 });
 
+test("the collector keeps the usage an orchestrator recorded for its personas", () => {
+  const usageEntry = (extra: object) => JSON.stringify({ type: "entry_appended", entry: { type: "usage", kind: "subagent", ...extra } });
+  const collector = collect(
+    usageEntry({ provider: "openai", model: "gpt-6.2-sol", usage: { input: 7, output: 3 }, note: "egm-zoom-out" }),
+    usageEntry({ provider: "anthropic", model: "claude-opus-5-5", usage: { input: 2 } }),
+    usageEntry({ provider: "anthropic", usage: { input: 9 } }),
+    JSON.stringify({ type: "entry_appended", entry: { type: "custom", customType: "note" } }),
+    assistantEvent("Report", { input: 1, output: 1 }),
+  );
+  assert.deepEqual(collector.nestedUsage, [
+    { provider: "openai", model: "gpt-6.2-sol", usage: { input: 7, output: 3 }, note: "egm-zoom-out" },
+    { provider: "anthropic", model: "claude-opus-5-5", usage: { input: 2 }, note: undefined },
+  ]);
+  // The persona's own usage stays separate, so nothing is counted twice.
+  assert.deepEqual(collector.usage, { input: 1, output: 1 });
+});
+
 test("only a run that ends on a stop with text has a report", () => {
   assert.equal(incompleteReason(collect(assistantEvent("Report", {}))), undefined);
   assert.match(incompleteReason(collect()) ?? "", /no assistant message/);
