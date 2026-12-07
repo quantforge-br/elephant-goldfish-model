@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -13,9 +15,11 @@ import {
   childTools,
   currentDepth,
   DEPTH_ENV,
+  descendantPids,
   incompleteReason,
   ISOLATION_FLAGS,
   JsonlCollector,
+  killTree,
   MAX_DEPTH,
   runChild,
   Semaphore,
@@ -276,6 +280,43 @@ test("stopping a persona stops the personas it started", async () => {
     const outcome = await runChild({ ...baseRun, args: ["-e", middle], timeoutMs: 1500 });
     assert.equal(outcome.status, "timeout");
     const leafPid = Number(readFileSync(pidFile, "utf8"));
+    for (let waited = 0; waited < 3000 && isAlive(leafPid); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(!isAlive(leafPid), "the nested persona is still running");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("the process tree below a persona is read from a pid and parent listing", () => {
+  const listing = ["    1     0", "  100     1", "  200   100", "  201   100", "  300   200", "  400     1", "PID PPID", ""].join("\n");
+  assert.deepEqual(descendantPids(100, listing), [200, 201, 300]);
+  assert.deepEqual(descendantPids(300, listing), []);
+  assert.deepEqual(descendantPids(100, ""), []);
+  // Some systems list process 0 as its own parent.
+  assert.deepEqual(descendantPids(0, "0 0\n1 0\n2 1"), [1, 2]);
+});
+
+test("killing a persona that ignores SIGTERM kills the personas it started", { skip: process.platform === "win32" }, async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "egm-runner-test-"));
+  try {
+    const pidFile = join(scratch, "pid");
+    const leaf = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000)`;
+    // The middle process stands in for a stuck orchestrator persona: it never stops its own personas.
+    const middle = `
+      process.on("SIGTERM", () => {});
+      require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(leaf)}], { stdio: "ignore" });
+      setTimeout(() => {}, 60000);
+    `;
+    const proc = spawn(node, ["-e", middle], { stdio: "ignore" });
+    const exited = once(proc, "exit");
+    for (let waited = 0; waited < 5000 && !existsSync(pidFile); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    const leafPid = Number(readFileSync(pidFile, "utf8"));
+    proc.kill("SIGTERM");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.ok(isAlive(leafPid) && proc.exitCode === null && proc.signalCode === null, "SIGTERM alone ended the tree");
+
+    killTree(proc);
+    assert.deepEqual((await exited)[1], "SIGKILL");
     for (let waited = 0; waited < 3000 && isAlive(leafPid); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.ok(!isAlive(leafPid), "the nested persona is still running");
   } finally {

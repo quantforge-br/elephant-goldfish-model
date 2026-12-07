@@ -90,7 +90,9 @@ delegate, up to three levels below the session. A run that would go deeper is
 refused, and the skill falls back to direct dispatch.
 
 A persona is stopped at its timeout, when you abort the tool call, and when the
-session exits. Stopping an orchestrator stops the personas it started.
+session exits. Stopping an orchestrator stops the personas it started. A
+persona that has not stopped after five seconds is killed, along with every
+process below it.
 
 A run counts as finished only when the persona's last message is a complete
 report. A run that the model cut off at its output limit, or that ends with no

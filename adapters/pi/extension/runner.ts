@@ -4,7 +4,7 @@
 // Goldfish: the process gets no parent turns, no instruction files, and none of the user's extensions, skills,
 // templates or system prompt.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { DELEGATION_GUIDELINES, type Persona, SUBAGENT_TOOL, toolsFor } from "./personas.ts";
@@ -24,6 +24,7 @@ export const ISOLATION_FLAGS: readonly string[] = [
 ];
 
 const KILL_GRACE_MS = 5000;
+const PROCESS_LIST_TIMEOUT_MS = 2000;
 /** How long output may keep arriving after Pi has exited. */
 const STDIO_DRAIN_MS = 1000;
 
@@ -46,6 +47,48 @@ function runningPersonas(): Set<PersonaProcess> {
     store[RUNNING_KEY] = running = started;
   }
   return running;
+}
+
+/** The processes below `root` in a listing with one "pid ppid" pair per line. */
+export function descendantPids(root: number, listing: string): number[] {
+  const children = new Map<number, number[]>();
+  for (const line of listing.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (!match) continue;
+    const parent = Number(match[2]);
+    children.set(parent, [...(children.get(parent) ?? []), Number(match[1])]);
+  }
+  const seen = new Set([root]);
+  const found: number[] = [];
+  for (let next = 0, queue = [root]; next < queue.length; next++) {
+    for (const pid of children.get(queue[next]) ?? []) {
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      found.push(pid);
+      queue.push(pid);
+    }
+  }
+  return found;
+}
+
+/**
+ * Kills a persona that ignored SIGTERM, and every process below it. A killed persona never runs its exit hook, so
+ * the personas it started would keep calling their models. Where `ps` is missing, only the persona is killed.
+ */
+export function killTree(proc: PersonaProcess): void {
+  const root = proc.pid;
+  if (root === undefined) return;
+  // The listing comes first: once the persona is dead, its children no longer name it as their parent.
+  execFile("ps", ["-A", "-o", "pid=,ppid="], { timeout: PROCESS_LIST_TIMEOUT_MS }, (_error, listing) => {
+    proc.kill("SIGKILL");
+    for (const pid of descendantPids(root, String(listing ?? ""))) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It exited on its own.
+      }
+    }
+  });
 }
 
 export function currentDepth(env: NodeJS.ProcessEnv = process.env): number {
@@ -314,7 +357,7 @@ export function runChild(options: RunOptions): Promise<RunOutcome> {
       if (settled || stopped || proc.exitCode !== null || proc.signalCode !== null) return;
       stopped = reason;
       proc.kill("SIGTERM");
-      killTimer = setTimeout(() => proc.kill("SIGKILL"), KILL_GRACE_MS);
+      killTimer = setTimeout(() => killTree(proc), KILL_GRACE_MS);
     };
     const onAbort = () => stop("aborted");
 
