@@ -58,6 +58,16 @@ function cleanString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+/** `provider/id`, the form Pi's --model takes. */
+function isModelSelector(value: string): boolean {
+  return /^[^\s/]+\/\S+$/.test(value);
+}
+
+/** The directory is written into the skill request as one line, so it must be one. */
+function isSingleLine(value: string): boolean {
+  return !/[\u0000-\u001f\u007f]/.test(value);
+}
+
 function cleanNumber(value: unknown, key: NumberSetting): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   const { min, max } = NUMBER_SETTINGS[key];
@@ -72,7 +82,7 @@ function cleanModelChoice(raw: unknown): ModelChoice {
   if (!isRecord(raw)) return {};
   const choice: ModelChoice = {};
   const model = cleanString(raw.model);
-  if (model) choice.model = model;
+  if (model && isModelSelector(model)) choice.model = model;
   if (isThinkingLevel(raw.thinking)) choice.thinking = raw.thinking;
   return choice;
 }
@@ -83,7 +93,7 @@ export function sanitizeSettings(raw: unknown): EgmSettings {
   const settings: EgmSettings = {};
 
   const artifactDirectory = cleanString(raw.artifactDirectory);
-  if (artifactDirectory) settings.artifactDirectory = artifactDirectory;
+  if (artifactDirectory && isSingleLine(artifactDirectory)) settings.artifactDirectory = artifactDirectory;
 
   for (const key of Object.keys(NUMBER_SETTINGS) as NumberSetting[]) {
     const value = cleanNumber(raw[key], key);
@@ -241,7 +251,7 @@ function parseKey(key: string, names: PersonaNames): ParsedKey {
 }
 
 function parseModel(value: string): string {
-  if (!/^[^\s/]+\/\S+$/.test(value)) throw new Error(`A model is written provider/id, for example anthropic/claude-sonnet-5-5.`);
+  if (!isModelSelector(value)) throw new Error(`A model is written provider/id, for example anthropic/claude-sonnet-5-5.`);
   return value;
 }
 
@@ -264,6 +274,7 @@ export function setSetting(settings: EgmSettings, key: string, rawValue: string,
   const next = structuredClone(settings);
   switch (parsed.kind) {
     case "artifactDirectory":
+      if (!isSingleLine(value)) throw new Error("The artifact directory must be a single line.");
       next.artifactDirectory = value;
       break;
     case "number": {
