@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { effectivePersona, SETTINGS_ENV } from "./config.ts";
-import { loadPersonas, type Persona, SUBAGENT_TOOL } from "./personas.ts";
+import { DELEGATION_GUIDELINES, loadPersonas, type Persona, SUBAGENT_TOOL } from "./personas.ts";
 import {
   buildChildArgs,
   currentDepth,
@@ -109,12 +109,7 @@ export function registerSubagentTool(pi: ExtensionAPI, deps: ToolDependencies): 
       "or skills. Reviewers can only read files. Pass agent and task for one run, or tasks for parallel runs. " +
       `Output is limited to ${DEFAULT_MAX_LINES} lines or ${formatSize(DEFAULT_MAX_BYTES)}.`,
     promptSnippet: "Run EGM reviewer and orchestrator personas in fresh, isolated Pi processes",
-    promptGuidelines: [
-      `Use ${SUBAGENT_TOOL} whenever an EGM skill (egm-*) tells you to spawn a subagent, reviewer, Goldfish or persona: ` +
-        "it is this harness's subagent tool, and every persona in agents/*.md is registered under its frontmatter name.",
-      `A persona started by ${SUBAGENT_TOOL} sees none of this conversation, so its task must carry the mode, ` +
-        "the absolute paths of the files to read, and the report format; send independent personas together in tasks.",
-    ],
+    promptGuidelines: [...DELEGATION_GUIDELINES],
     parameters,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {

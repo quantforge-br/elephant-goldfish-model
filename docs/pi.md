@@ -72,10 +72,12 @@ Each run is a new Pi process, started with these flags:
 | `-ne` | No user, project, or built-in extensions, so no MCP tools |
 | `-ns`, `-np` | No skills and no prompt templates |
 | `-na` | No project-local Pi configuration |
+| `--offline` | No package installs, update checks, or tool downloads at startup |
+| `--system-prompt`, `--append-system-prompt` | No `SYSTEM.md` or `APPEND_SYSTEM.md` from the Pi agent directory |
 
-The persona text is appended to Pi's system prompt. The task you see in the
-tool call is everything else the persona receives, so a skill must pass the
-mode, the file paths, and the report format.
+A one-line preamble and the persona text take the place of Pi's own system
+prompt. The task you see in the tool call is everything else the persona
+receives, so a skill must pass the mode, the file paths, and the report format.
 
 | Persona | Tools |
 | --- | --- |
@@ -149,7 +151,7 @@ The second command needs Node 22.18 or newer; the first runs it when it can.
 | `/egm` text commands over RPC, against an empty agent directory | Passed |
 | Settings screen in the terminal UI: values, model filter, scopes, reset | Passed |
 | A child started with `-ne -e <extension>` gets `egm_subagent` through `--tools` | Passed |
-| With the reviewer flags, the system prompt holds no user or project `AGENTS.md` or `CLAUDE.md` text, no skills, and only the four read tools | Passed, by reading the prompt without a model call |
+| With the reviewer flags, the system prompt holds no user or project `AGENTS.md` or `CLAUDE.md` text, no `SYSTEM.md` or `APPEND_SYSTEM.md` text from the agent directory, no skills, and only the four read tools | Passed, by reading the prompt without a model call |
 | A live reviewer cannot repeat a marker held only by the parent conversation or `AGENTS.md` | Passed on 2026-12-06 |
 | A live reviewer asked to create a file leaves none | Passed on 2026-12-06 |
 | `/skill:egm-brainstorm`, `/skill:egm-draft`, `/skill:egm-review` end to end | Not run |
@@ -159,7 +161,9 @@ project whose `AGENTS.md` held one marker while the parent conversation held
 another. The parent followed its `AGENTS.md`. The reviewer listed `read`,
 `grep`, `find`, and `ls` as its only tools, reported no instruction files,
 repeated neither marker, read the file it was pointed to, and created nothing.
-Its usage was added to the parent session.
+Its usage was added to the parent session. Both checks ran while the persona
+text was appended to Pi's default system prompt. The prompt that replaces it
+now has only the offline check above.
 
 ## Limits
 
@@ -168,4 +172,6 @@ Its usage was added to the parent session.
 - The isolation flags belong to Pi 1.8.0. Check them again on a newer Pi.
 - A persona's task travels as one command-line argument, so very long tasks
   can exceed the operating system's limit. Pass file paths, not file contents.
+- A persona does not download `rg` or `fd`. Pi fetches them when an interactive
+  session starts; until one has, `grep` and `find` fail in a persona.
 - Windows is untested.

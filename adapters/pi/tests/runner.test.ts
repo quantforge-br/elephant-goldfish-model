@@ -40,12 +40,16 @@ function toolList(args: string[]): string[] {
 test("a reviewer runs isolated, read-only and without this extension", () => {
   const args = buildChildArgs(spec("reviewer", { model: "anthropic/claude-sonnet-5-5", thinking: "low" }));
   assert.deepEqual(args.slice(0, 3), ["--mode", "json", "-p"]);
-  for (const flag of ["--no-session", "-ne", "-ns", "-np", "-nc", "-na"]) assert.ok(args.includes(flag), flag);
+  for (const flag of ["--no-session", "-ne", "-ns", "-np", "-nc", "-na", "--offline"]) assert.ok(args.includes(flag), flag);
   assert.deepEqual(toolList(args), ["read", "grep", "find", "ls"]);
   assert.ok(!args.includes("-e"));
   assert.equal(args[args.indexOf("--model") + 1], "anthropic/claude-sonnet-5-5");
   assert.equal(args[args.indexOf("--thinking") + 1], "low");
   assert.equal(args[args.indexOf("--append-system-prompt") + 1], "/tmp/persona.md");
+  // A named system prompt keeps Pi from loading the user's SYSTEM.md; a reviewer's says nothing about delegation.
+  const base = args[args.indexOf("--system-prompt") + 1];
+  assert.match(base, /^You are one Elephant-Goldfish Model persona/);
+  assert.ok(!base.includes(SUBAGENT_TOOL));
   assert.equal(args[args.indexOf("--agent-dir") + 1], "/home/user/.pi/agent");
 });
 
@@ -64,6 +68,7 @@ test("orchestrators keep the isolation flags and load this extension to delegate
     for (const flag of ISOLATION_FLAGS) assert.ok(args.includes(flag), flag);
     assert.equal(args[args.indexOf("-e") + 1], "/egm/adapters/pi/extension/index.ts");
     assert.ok(toolList(args).includes(SUBAGENT_TOOL));
+    assert.ok(args[args.indexOf("--system-prompt") + 1].includes(`Use ${SUBAGENT_TOOL} whenever`));
   }
   assert.ok(!toolList(buildChildArgs(spec("synthesizer"))).includes("bash"));
   assert.ok(toolList(buildChildArgs(spec("bootstrap"))).includes("edit"));
@@ -73,6 +78,7 @@ test("an orchestrator at the depth limit cannot delegate", () => {
   const args = buildChildArgs(spec("bootstrap", { childDepth: MAX_DEPTH }));
   assert.ok(!toolList(args).includes(SUBAGENT_TOOL));
   assert.ok(!args.includes("-e"));
+  assert.ok(!args[args.indexOf("--system-prompt") + 1].includes(SUBAGENT_TOOL));
   assert.deepEqual(childTools(persona("reviewer"), MAX_DEPTH), ["read", "grep", "find", "ls"]);
 });
 

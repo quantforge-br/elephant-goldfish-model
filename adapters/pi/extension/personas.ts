@@ -8,6 +8,14 @@ import { join } from "node:path";
 export const SUBAGENT_TOOL = "egm_subagent";
 export const READ_ONLY_TOOLS: readonly string[] = ["read", "grep", "find", "ls"];
 
+/** What a model holding the subagent tool must know to use it. Sent to the session and to orchestrator personas. */
+export const DELEGATION_GUIDELINES: readonly string[] = [
+  `Use ${SUBAGENT_TOOL} whenever an EGM skill (egm-*) or persona tells you to spawn a subagent, reviewer, Goldfish ` +
+    "or persona: it is this harness's subagent tool, and every persona in agents/*.md is registered under its frontmatter name.",
+  `A persona started by ${SUBAGENT_TOOL} sees none of this conversation, so its task must carry the mode, ` +
+    "the absolute paths of the files to read, and the report format; send independent personas together in tasks.",
+];
+
 export type PersonaKind = "reviewer" | "synthesizer" | "bootstrap";
 
 export interface Persona {

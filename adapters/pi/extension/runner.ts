@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Runs one persona in a new Pi process. The flags in ISOLATION_FLAGS are what make a reviewer a Goldfish: the
-// process gets no parent turns, no instruction files, and none of the user's extensions, skills or templates.
+// Runs one persona in a new Pi process. ISOLATION_FLAGS and the replaced system prompt are what make a reviewer a
+// Goldfish: the process gets no parent turns, no instruction files, and none of the user's extensions, skills,
+// templates or system prompt.
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
-import { type Persona, SUBAGENT_TOOL, toolsFor } from "./personas.ts";
+import { DELEGATION_GUIDELINES, type Persona, SUBAGENT_TOOL, toolsFor } from "./personas.ts";
 
 export const DEPTH_ENV = "EGM_PI_DEPTH";
 /** egm-bootstrap nests sub-orchestrators at most this deep. */
@@ -19,6 +20,7 @@ export const ISOLATION_FLAGS: readonly string[] = [
   "-np", // no prompt templates
   "-nc", // no AGENTS.md or CLAUDE.md
   "-na", // no project-local configuration
+  "--offline", // no package installs, update checks or downloads while the persona starts
 ];
 
 const KILL_GRACE_MS = 5000;
@@ -43,6 +45,16 @@ export function buildTaskPrompt(bundleRoot: string, task: string): string {
   );
 }
 
+/**
+ * The text that takes the place of Pi's system prompt. Naming one keeps Pi from using a SYSTEM.md in the agent
+ * directory, and it drops Pi's tool guidelines, so a persona that delegates gets the delegation ones here.
+ */
+export function buildBasePrompt(tools: readonly string[]): string {
+  const lines = ["You are one Elephant-Goldfish Model persona running in a fresh process. Your role and instructions follow."];
+  if (tools.includes(SUBAGENT_TOOL)) lines.push(...DELEGATION_GUIDELINES);
+  return lines.join("\n");
+}
+
 export interface ChildSpec {
   persona: Persona;
   task: string;
@@ -64,7 +76,8 @@ export function buildChildArgs(spec: ChildSpec): string[] {
   args.push("--tools", tools.join(","));
   if (spec.model) args.push("--model", spec.model);
   if (spec.thinking) args.push("--thinking", spec.thinking);
-  args.push("--append-system-prompt", spec.promptFile);
+  // Naming both prompts also keeps Pi from adding an APPEND_SYSTEM.md of the agent directory.
+  args.push("--system-prompt", buildBasePrompt(tools), "--append-system-prompt", spec.promptFile);
   args.push(buildTaskPrompt(spec.bundleRoot, spec.task));
   return args;
 }
