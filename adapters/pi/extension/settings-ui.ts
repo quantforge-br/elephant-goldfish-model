@@ -27,6 +27,7 @@ import {
 } from "./config.ts";
 import { displayValue, inheritedLabel, personaSummary, type ScopeFiles } from "./labels.ts";
 import type { SettingsPaths } from "./store.ts";
+import { TRUST_HINT } from "./trust.ts";
 
 const TIMEOUT_CHOICES = ["5", "10", "20", "30", "45", "60", "90", "120", "0"];
 const MAX_VISIBLE_MODELS = 12;
@@ -279,7 +280,7 @@ export async function openSettingsScreen(ctx: ExtensionCommandContext, options: 
       },
       render(width: number) {
         const other = scope === "global" ? "project" : "global";
-        const scopeHint = paths.project ? `tab edits the ${other} scope` : "the project scope needs a trusted project";
+        const scopeHint = paths.project ? `tab edits the ${other} scope` : "the project scope needs a trusted project: run /trust";
         const header = [
           theme.fg("accent", theme.bold("EGM settings")) + theme.fg("muted", ` · ${scope} scope`),
           theme.fg("dim", String(paths[scope])),
@@ -299,7 +300,7 @@ export async function openSettingsScreen(ctx: ExtensionCommandContext, options: 
             files[scope] ??= {};
             buildList();
           } else {
-            ctx.ui.notify("Project settings need a trusted project.", "warning");
+            ctx.ui.notify(`Project settings need a trusted project. ${TRUST_HINT}.`, "warning");
           }
         } else {
           list.handleInput(data);

@@ -116,8 +116,16 @@ Type `/egm` to open the settings screen. Each change is saved as you make it.
 | Reviewer on or off | `personas.<name>.enabled` | `on` | Reviewers only |
 
 Settings have two scopes. The global file is `egm.json` in the Pi agent
-directory (`~/.pi/agent/` by default). The project file is `.pi/egm.json`; Pi
-reads it only in a trusted project. A project value wins over a global one.
+directory (`~/.pi/agent/` by default). The project file is `.pi/egm.json`. A
+project value wins over a global one.
+
+The project file is read only when someone decided to trust the project: at
+Pi's trust prompt, with `/trust`, with `-a` on the command line, or with
+`defaultProjectTrust` set to `always`. Pi shows its trust prompt only for the
+resources it gates itself, and `egm.json` is not one of them. For a project
+whose `.pi/` holds nothing else, run `/trust` once. Without this rule, a
+checkout could turn reviewers off or choose their models unasked.
+
 Press Tab on the screen to switch scope. A key that the scope leaves unset
 shows the value it inherits and where that value comes from.
 

@@ -15,7 +15,7 @@ import {
 
 export interface ScopeFiles {
   global: EgmSettings;
-  /** Absent when the project is not trusted. */
+  /** Absent when no trust decision covers the project. */
   project?: EgmSettings;
 }
 

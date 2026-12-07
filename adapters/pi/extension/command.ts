@@ -19,6 +19,7 @@ import {
 import { loadPersonas, reviewerNames } from "./personas.ts";
 import { openSettingsScreen } from "./settings-ui.ts";
 import { settingsPaths } from "./store.ts";
+import { TRUST_HINT } from "./trust.ts";
 
 export interface CommandDependencies {
   /** Root of the EGM checkout: the directory holding agents/, skills/ and resources/. */
@@ -67,7 +68,7 @@ function showSettings(ctx: ExtensionCommandContext, names: PersonaNames): void {
     ...formatRows(settingRows(global.settings, project?.settings, names)),
     "",
     `global   ${paths.global}`,
-    `project  ${paths.project ?? "(project not trusted, so not read)"}`,
+    `project  ${paths.project ?? `(not read: this project is not trusted. ${TRUST_HINT}.)`}`,
   ];
   report(ctx, lines.join("\n"));
   for (const file of [global, project]) if (file?.error) report(ctx, file.error, "warning");
@@ -81,7 +82,7 @@ function changeSettings(
   const scope: Scope = command.scope;
   const path = settingsPaths(ctx)[scope];
   if (!path) {
-    report(ctx, "Project settings need a trusted project. Trust it first, or drop --project.", "error");
+    report(ctx, `Project settings need a trusted project. ${TRUST_HINT}, or drop --project.`, "error");
     return;
   }
   const file = readSettingsFile(path);
