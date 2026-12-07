@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -217,6 +217,28 @@ test("a settings file is written whole, and removed when its scope sets nothing"
     assert.equal(existsSync(path), false);
     writeSettingsFile(path, {});
     assert.equal(isEmptySettings({ personas: {} }), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a write neither follows a planted link nor leaves a temporary file behind", () => {
+  const dir = mkdtempSync(join(tmpdir(), "egm-config-"));
+  try {
+    const path = join(dir, "egm.json");
+    const victim = join(dir, "victim");
+    writeFileSync(victim, "keep me");
+    // A checkout can ship a link where a predictable temporary name would land.
+    for (const name of [`${path}.tmp`, `${path}.${process.pid}.tmp`]) symlinkSync(victim, name);
+    writeSettingsFile(path, { maxParallel: 3 });
+    assert.equal(readFileSync(victim, "utf8"), "keep me");
+    assert.deepEqual(readSettingsFile(path).settings, { maxParallel: 3 });
+
+    const blocked = join(dir, "blocked", "egm.json");
+    mkdirSync(blocked, { recursive: true });
+    writeFileSync(join(blocked, "child"), "");
+    assert.throws(() => writeSettingsFile(blocked, { maxParallel: 3 }));
+    assert.deepEqual(readdirSync(join(dir, "blocked")), ["egm.json"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -3,6 +3,7 @@
 // EGM settings for Pi: the stored shape, how the global and project files combine, and what a persona ends up with.
 // No Pi imports, so this module also runs under `node --test`.
 
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -198,9 +199,16 @@ export function writeSettingsFile(path: string, settings: EgmSettings): void {
     return;
   }
   mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(clean, null, 2)}\n`, "utf8");
-  renameSync(temporary, path);
+  // The project file sits in a checkout. A name nobody can guess, created exclusively, means a file or link
+  // planted at the temporary path is never written through.
+  const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(clean, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+    renameSync(temporary, path);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
 }
 
 /** Persona names a key may refer to. Only reviewers accept `enabled`. */
