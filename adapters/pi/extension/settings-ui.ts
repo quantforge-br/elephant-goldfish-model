@@ -250,7 +250,7 @@ export async function openSettingsScreen(ctx: ExtensionCommandContext, options: 
           currentValue: shown("artifactDirectory"),
           submenu: submenu((close) => directoryMenu("artifactDirectory", close)),
         },
-        cycleRow("maxParallel", "Max parallel personas", "Personas that run at the same time", range("maxParallel")),
+        cycleRow("maxParallel", "Max parallel personas", "Personas one Pi process runs at the same time", range("maxParallel")),
         cycleRow("timeoutMinutes", "Persona timeout", "A persona still running after this long is stopped", TIMEOUT_CHOICES),
         cycleRow("reviewLoopMaxRounds", "Review-loop round cap", "Rounds egm-review-loop runs before it stops", range("reviewLoopMaxRounds")),
         modelRow("defaults.model", "Default model", "Model for personas that set none"),

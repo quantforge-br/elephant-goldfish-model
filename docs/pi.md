@@ -96,8 +96,10 @@ A run counts as finished only when the persona's last message is a complete
 report. A run that the model cut off at its output limit, or that ends with no
 text, is reported as failed, with any partial text.
 
-A persona runs in the project working directory with the same Pi credentials
-as the session. Its model usage is added to the session totals.
+A persona runs in the project working directory. It uses the credentials
+saved in the Pi agent directory and the provider environment variables. Its
+model usage, and that of the personas it starts, is added to the session
+totals.
 
 ## Settings
 
@@ -106,7 +108,7 @@ Type `/egm` to open the settings screen. Each change is saved as you make it.
 | Setting | Key | Default | Range |
 | --- | --- | --- | --- |
 | Artifact directory | `artifactDirectory` | Working directory | A path |
-| Max parallel personas | `maxParallel` | 4 | 1 to 8 |
+| Max parallel personas, per Pi process | `maxParallel` | 4 | 1 to 8 |
 | Persona timeout, in minutes | `timeoutMinutes` | 20 | 0 to 120; 0 means no limit |
 | Review-loop round cap | `reviewLoopMaxRounds` | 5 | 1 to 10 |
 | Default model | `defaults.model` | The session's model | `provider/id` |
@@ -164,7 +166,8 @@ The second command needs Node 22.18 or newer; the first runs it when it can.
 | --- | --- |
 | Package loads; eight skills, `/egm`, and `egm_subagent` register | Passed |
 | `/egm` text commands over RPC, against an empty agent directory | Passed |
-| Settings screen in the terminal UI: values, model filter, scopes, reset | Passed |
+| Settings screen in the terminal UI: values, model filter, scopes, reset, a change saved by another session, a failed save | Passed |
+| `.pi/egm.json` is read only after a trust decision: none, `-a`, saved yes, saved no, `defaultProjectTrust: always` | Passed, over RPC |
 | A child started with `-ne -e <extension>` gets `egm_subagent` through `--tools` | Passed |
 | With the reviewer flags, the system prompt holds no user or project `AGENTS.md` or `CLAUDE.md` text, no `SYSTEM.md` or `APPEND_SYSTEM.md` text from the agent directory, no skills, and only the four read tools | Passed, by reading the prompt without a model call |
 | A live reviewer cannot repeat a marker held only by the parent conversation or `AGENTS.md` | Passed on 2026-12-06 |
@@ -187,6 +190,12 @@ now has only the offline check above.
 - The isolation flags belong to Pi 1.8.0. Check them again on a newer Pi.
 - A persona's task travels as one command-line argument, so very long tasks
   can exceed the operating system's limit. Pass file paths, not file contents.
+- A persona loads no extensions and gets no command-line key. It cannot use a
+  model from a provider that an extension registers, or a key given with
+  `--api-key`; such a run fails with Pi's error. Choose a model from a built-in
+  provider or from `models.json`.
+- `maxParallel` limits each Pi process on its own. An orchestrator persona runs
+  its own batch, so more personas than the limit can run at once.
 - A persona does not download `rg` or `fd`. Pi fetches them when an interactive
   session starts; until one has, `grep` and `find` fail in a persona.
 - Windows is untested.
