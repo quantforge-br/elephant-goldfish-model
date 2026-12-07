@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { type Persona, type PersonaKind, SUBAGENT_TOOL } from "../extension/personas.ts";
 import {
   buildChildArgs,
@@ -229,6 +233,49 @@ test("a child is stopped at the timeout and on abort", async () => {
   setTimeout(() => controller.abort(), 100);
   const aborted = await runChild({ ...baseRun, args: sleep, signal: controller.signal });
   assert.equal(aborted.status, "aborted");
+});
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("stopping a persona stops the personas it started", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "egm-runner-test-"));
+  try {
+    const pidFile = join(scratch, "pid");
+    const runner = fileURLToPath(new URL("../extension/runner.ts", import.meta.url));
+    // The middle process stands in for an orchestrator persona: like Pi, it exits when it is told to stop.
+    const leaf = `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000)`;
+    const middle = `
+      process.on("SIGTERM", () => process.exit(143));
+      import(${JSON.stringify(runner)}).then(({ runChild }) =>
+        runChild({ command: process.execPath, args: ["-e", ${JSON.stringify(leaf)}], cwd: process.cwd(), env: process.env, timeoutMs: 0 }));
+    `;
+    const outcome = await runChild({ ...baseRun, args: ["-e", middle], timeoutMs: 1500 });
+    assert.equal(outcome.status, "timeout");
+    const leafPid = Number(readFileSync(pidFile, "utf8"));
+    for (let waited = 0; waited < 3000 && isAlive(leafPid); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(!isAlive(leafPid), "the nested persona is still running");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("a run ends even when a leftover process holds its output open", async () => {
+  const script = `
+    require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 4000)"], { stdio: "inherit", detached: true }).unref();
+    console.log(${JSON.stringify(assistantEvent("Report", {}))});
+  `;
+  const startedAt = Date.now();
+  const outcome = await runChild({ ...baseRun, args: ["-e", script] });
+  assert.equal(outcome.status, "completed");
+  assert.equal(outcome.collector.finalText, "Report");
+  assert.ok(Date.now() - startedAt < 3000, "the run waited for the leftover process");
 });
 
 test("a command that cannot start fails without throwing", async () => {

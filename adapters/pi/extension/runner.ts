@@ -24,6 +24,29 @@ export const ISOLATION_FLAGS: readonly string[] = [
 ];
 
 const KILL_GRACE_MS = 5000;
+/** How long output may keep arriving after Pi has exited. */
+const STDIO_DRAIN_MS = 1000;
+
+type PersonaProcess = ReturnType<typeof spawn>;
+const RUNNING_KEY = Symbol.for("egm.pi.runningPersonas");
+
+/**
+ * Personas this process started that have not exited. A persona left behind keeps calling its model, so they are
+ * stopped when this process exits. An orchestrator persona runs the same hook, which is how stopping it stops the
+ * personas it started. The set lives on globalThis so a reloaded extension adds no second hook.
+ */
+function runningPersonas(): Set<PersonaProcess> {
+  const store = globalThis as { [RUNNING_KEY]?: Set<PersonaProcess> };
+  let running = store[RUNNING_KEY];
+  if (!running) {
+    const started = new Set<PersonaProcess>();
+    process.on("exit", () => {
+      for (const proc of started) proc.kill("SIGTERM");
+    });
+    store[RUNNING_KEY] = running = started;
+  }
+  return running;
+}
 
 export function currentDepth(env: NodeJS.ProcessEnv = process.env): number {
   const depth = Number.parseInt(env[DEPTH_ENV] ?? "0", 10);
@@ -235,12 +258,15 @@ export function runChild(options: RunOptions): Promise<RunOutcome> {
     let settled = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    const running = runningPersonas();
 
     const finish = (outcome: Omit<RunOutcome, "stderr" | "collector">) => {
       if (settled) return;
       settled = true;
       clearTimeout(killTimer);
       clearTimeout(timeoutTimer);
+      clearTimeout(drainTimer);
       options.signal?.removeEventListener("abort", onAbort);
       resolve({ ...outcome, stderr, collector });
     };
@@ -258,6 +284,7 @@ export function runChild(options: RunOptions): Promise<RunOutcome> {
       finish({ status: "failed", exitCode: null, errorMessage: `Could not start Pi: ${(error as Error).message}` });
       return;
     }
+    running.add(proc);
 
     const stop = (reason: "aborted" | "timeout") => {
       if (settled || stopped || proc.exitCode !== null || proc.signalCode !== null) return;
@@ -278,9 +305,11 @@ export function runChild(options: RunOptions): Promise<RunOutcome> {
       stderr += data;
     });
     proc.on("error", (error) => {
+      running.delete(proc);
       finish({ status: "failed", exitCode: null, errorMessage: `Could not start Pi: ${error.message}` });
     });
-    proc.on("close", (code, terminationSignal) => {
+    const settle = (code: number | null, terminationSignal: NodeJS.Signals | null) => {
+      if (settled) return;
       collector.end();
       if (stopped === "timeout") {
         finish({ status: "timeout", exitCode: code, errorMessage: "Stopped at the reviewer timeout" });
@@ -295,6 +324,16 @@ export function runChild(options: RunOptions): Promise<RunOutcome> {
         const reason = incompleteReason(collector);
         finish(reason ? { status: "failed", exitCode: code, errorMessage: reason } : { status: "completed", exitCode: code });
       }
+    };
+    proc.on("close", settle);
+    proc.on("exit", (code, terminationSignal) => {
+      running.delete(proc);
+      // `close` waits for the output pipes, which a process that outlives Pi can hold open.
+      drainTimer = setTimeout(() => {
+        proc.stdout?.destroy();
+        proc.stderr?.destroy();
+        settle(code, terminationSignal);
+      }, STDIO_DRAIN_MS);
     });
 
     if (options.timeoutMs > 0) timeoutTimer = setTimeout(() => stop("timeout"), options.timeoutMs);
