@@ -219,7 +219,7 @@ export function registerSubagentTool(pi: ExtensionAPI, deps: ToolDependencies): 
           emitUpdate();
 
           if (outcome.status === "completed") {
-            return { summary, text: collector.finalText || "(the persona returned no text)" };
+            return { summary, text: collector.finalText };
           }
           summary.error = outcome.errorMessage;
           const stderrTail = outcome.stderr.trim().split("\n").slice(-10).join("\n");

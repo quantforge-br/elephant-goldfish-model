@@ -89,6 +89,10 @@ A reviewer cannot write, run commands, or delegate. The two orchestrators may
 delegate, up to three levels below the session. A run that would go deeper is
 refused, and the skill falls back to direct dispatch.
 
+A run counts as finished only when the persona's last message is a complete
+report. A run that the model cut off at its output limit, or that ends with no
+text, is reported as failed, with any partial text.
+
 A persona runs in the project working directory with the same Pi credentials
 as the session. Its model usage is added to the session totals.
 

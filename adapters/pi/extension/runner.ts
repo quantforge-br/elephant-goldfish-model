@@ -98,6 +98,8 @@ export class JsonlCollector {
   turns = 0;
   /** Text of the last assistant message that had any. */
   finalText = "";
+  /** Text of the last assistant message, empty when it had none. */
+  lastText = "";
   provider: string | undefined;
   model: string | undefined;
   stopReason: string | undefined;
@@ -121,14 +123,15 @@ export class JsonlCollector {
 
   private processLine(line: string): void {
     if (!line.trim()) return;
-    let event: { type?: unknown; message?: Record<string, unknown> };
+    let event: { type?: unknown; message?: Record<string, unknown> } | null;
     try {
       event = JSON.parse(line);
     } catch {
       return;
     }
+    if (typeof event !== "object" || event === null) return;
     const message = event.message;
-    if (event.type !== "message_end" || !message || message.role !== "assistant") return;
+    if (event.type !== "message_end" || typeof message !== "object" || message === null || message.role !== "assistant") return;
 
     this.turns++;
     if (typeof message.provider === "string") this.provider = message.provider;
@@ -144,8 +147,18 @@ export class JsonlCollector {
       .flatMap((block) => (block?.type === "text" && typeof block.text === "string" ? [block.text] : []))
       .join("\n")
       .trim();
+    this.lastText = text;
     if (text) this.finalText = text;
   }
+}
+
+/** Why a run that Pi ended with exit code 0 still has no usable report, or undefined when it has one. */
+export function incompleteReason(collector: JsonlCollector): string | undefined {
+  if (collector.turns === 0) return "Pi produced no assistant message";
+  if (collector.stopReason === "error") return collector.errorMessage ?? "The model request failed";
+  if (collector.stopReason === "length") return "The model reached its output limit, so the report is incomplete";
+  if (collector.stopReason !== "stop") return `The run ended before the persona finished (${collector.stopReason ?? "no stop reason"})`;
+  return collector.lastText ? undefined : "The persona ended without a report";
 }
 
 /** Runs at most `limit` tasks at once; the rest wait in order. */
@@ -254,12 +267,15 @@ export function runChild(options: RunOptions): Promise<RunOutcome> {
     };
     const onAbort = () => stop("aborted");
 
-    proc.stdout?.on("data", (data: Buffer) => {
-      collector.push(data.toString());
+    // Decoding per stream, not per chunk, keeps a character that spans two chunks whole.
+    proc.stdout?.setEncoding("utf8");
+    proc.stderr?.setEncoding("utf8");
+    proc.stdout?.on("data", (data: string) => {
+      collector.push(data);
       options.onProgress?.(collector);
     });
-    proc.stderr?.on("data", (data: Buffer) => {
-      stderr += data.toString();
+    proc.stderr?.on("data", (data: string) => {
+      stderr += data;
     });
     proc.on("error", (error) => {
       finish({ status: "failed", exitCode: null, errorMessage: `Could not start Pi: ${error.message}` });
@@ -274,10 +290,10 @@ export function runChild(options: RunOptions): Promise<RunOutcome> {
         finish({ status: "failed", exitCode: code, errorMessage: `Pi was terminated by ${terminationSignal}` });
       } else if (code !== 0) {
         finish({ status: "failed", exitCode: code, errorMessage: collector.errorMessage ?? `Pi exited with code ${code}` });
-      } else if (collector.stopReason === "error") {
-        finish({ status: "failed", exitCode: code, errorMessage: collector.errorMessage ?? "The model request failed" });
       } else {
-        finish({ status: "completed", exitCode: code });
+        // JSON mode exits with code 0 after a failed or truncated model response too.
+        const reason = incompleteReason(collector);
+        finish(reason ? { status: "failed", exitCode: code, errorMessage: reason } : { status: "completed", exitCode: code });
       }
     });
 

@@ -9,6 +9,7 @@ import {
   childTools,
   currentDepth,
   DEPTH_ENV,
+  incompleteReason,
   ISOLATION_FLAGS,
   JsonlCollector,
   MAX_DEPTH,
@@ -120,10 +121,35 @@ test("the collector keeps the last assistant text and sums usage across split ch
 
   assert.equal(collector.turns, 3);
   assert.equal(collector.finalText, "Final report");
+  assert.equal(collector.lastText, "Final report");
   assert.equal(collector.provider, "anthropic");
   assert.equal(collector.model, "claude-sonnet-5-5");
   assert.equal(collector.stopReason, "stop");
   assert.deepEqual(collector.usage, { input: 15, output: 8, cost: { total: 1 } });
+});
+
+function collect(...lines: string[]): JsonlCollector {
+  const collector = new JsonlCollector();
+  collector.push(`${lines.join("\n")}\n`);
+  collector.end();
+  return collector;
+}
+
+test("the collector skips lines that are not event objects", () => {
+  const collector = collect("null", "42", '"text"', "[]", '{"type":"message_end","message":null}', assistantEvent("Report", {}));
+  assert.equal(collector.turns, 1);
+  assert.equal(collector.finalText, "Report");
+});
+
+test("only a run that ends on a stop with text has a report", () => {
+  assert.equal(incompleteReason(collect(assistantEvent("Report", {}))), undefined);
+  assert.match(incompleteReason(collect()) ?? "", /no assistant message/);
+  assert.match(incompleteReason(collect(assistantEvent("Half a rep", {}, { stopReason: "length" }))) ?? "", /output limit/);
+  assert.match(incompleteReason(collect(assistantEvent("Reading.", {}, { stopReason: "toolUse" }))) ?? "", /toolUse/);
+  // Earlier commentary is not the report of a run whose last message is empty.
+  const silent = collect(assistantEvent("I'll read the design.", {}, { stopReason: "toolUse" }), assistantEvent("", {}));
+  assert.equal(silent.finalText, "I'll read the design.");
+  assert.match(incompleteReason(silent) ?? "", /without a report/);
 });
 
 test("the semaphore never runs more tasks than its limit", async () => {
@@ -169,6 +195,29 @@ test("a child that reports a model error fails even with exit code 0", async () 
   const outcome = await runChild({ ...baseRun, args: ["-e", `console.log(${JSON.stringify(event)})`] });
   assert.equal(outcome.status, "failed");
   assert.equal(outcome.errorMessage, "overloaded");
+});
+
+test("a truncated or silent child fails even with exit code 0", async () => {
+  const truncated = assistantEvent("Half a rep", {}, { stopReason: "length" });
+  const outcome = await runChild({ ...baseRun, args: ["-e", `console.log(${JSON.stringify(truncated)})`] });
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.errorMessage ?? "", /output limit/);
+  assert.equal(outcome.collector.finalText, "Half a rep");
+
+  const silent = await runChild({ ...baseRun, args: ["-e", ""] });
+  assert.equal(silent.status, "failed");
+  assert.match(silent.errorMessage ?? "", /no assistant message/);
+});
+
+test("a character split across two output chunks stays whole", async () => {
+  const script = `
+    const bytes = Buffer.from(${JSON.stringify(assistantEvent("revisão concluída", {}))} + "\\n");
+    const cut = bytes.indexOf(0xc3) + 1;
+    process.stdout.write(bytes.subarray(0, cut), () => setTimeout(() => process.stdout.write(bytes.subarray(cut)), 50));
+  `;
+  const outcome = await runChild({ ...baseRun, args: ["-e", script] });
+  assert.equal(outcome.status, "completed");
+  assert.equal(outcome.collector.finalText, "revisão concluída");
 });
 
 test("a child is stopped at the timeout and on abort", async () => {
