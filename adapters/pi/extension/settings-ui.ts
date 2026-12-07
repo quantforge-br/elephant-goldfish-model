@@ -15,10 +15,12 @@ import {
   truncateToWidth,
 } from "@earendil-works/pi-tui";
 import {
+  type EgmSettings,
   getSetting,
   NUMBER_SETTINGS,
   type NumberSetting,
   type PersonaNames,
+  readSettingsFile,
   type Scope,
   setSetting,
   THINKING_LEVELS,
@@ -68,15 +70,33 @@ export async function openSettingsScreen(ctx: ExtensionCommandContext, options: 
       return value === undefined ? inherited(key) : displayValue(key, value);
     };
 
-    const store = (key: string, value: string | undefined): void => {
+    // Another Pi session may have saved since this screen read the file, so a change is applied to what is on disk.
+    const onDisk = (): EgmSettings => {
+      const file = readSettingsFile(paths[scope] as string);
+      if (file.error) throw new Error(`${file.error}. Fix or delete the file first.`);
+      return file.settings;
+    };
+
+    /** Returns false, after telling the user, when nothing was saved. */
+    const save = (change: (current: EgmSettings) => EgmSettings): boolean => {
       try {
-        const next = value === undefined ? unsetSetting(scopeSettings(), key, names) : setSetting(scopeSettings(), key, value, names);
+        const next = change(onDisk());
         writeSettingsFile(paths[scope] as string, next);
         files[scope] = next;
         stale = true;
+        return true;
       } catch (error) {
         ctx.ui.notify((error as Error).message, "error");
+        return false;
       }
+    };
+
+    const store = (key: string, value: string | undefined): boolean =>
+      save((current) => (value === undefined ? unsetSetting(current, key, names) : setSetting(current, key, value, names)));
+
+    // A list shows the new choice before it is saved; a failed save puts the saved one back.
+    const storeCycled = (owner: SettingsList, key: string, value: string): void => {
+      if (!store(key, storedValues.get(`${key}\n${value}`))) owner.updateValue(key, shown(key));
     };
 
     // Wraps a submenu so the screen knows one is open and leaves the list alone until it closes.
@@ -132,8 +152,7 @@ export async function openSettingsScreen(ctx: ExtensionCommandContext, options: 
         const index = matches.findIndex((item) => item.value === (current ?? ""));
         if (query === "" && index > 0) picker.setSelectedIndex(index);
         picker.onSelect = (item) => {
-          store(key, item.value || undefined);
-          close(item.value || unset);
+          close(store(key, item.value || undefined) ? item.value || unset : undefined);
         };
         picker.onCancel = () => close();
       };
@@ -175,8 +194,7 @@ export async function openSettingsScreen(ctx: ExtensionCommandContext, options: 
       input.focused = true;
       input.onSubmit = (value) => {
         const directory = value.trim();
-        store(key, directory || undefined);
-        close(directory || inherited(key));
+        close(store(key, directory || undefined) ? directory || inherited(key) : undefined);
       };
       input.onEscape = () => close();
       return titled("Artifact directory", input, "enter saves · escape cancels");
@@ -198,7 +216,7 @@ export async function openSettingsScreen(ctx: ExtensionCommandContext, options: 
         items.length,
         getSettingsListTheme(),
         (id, value) => {
-          if (!id.endsWith(".model")) store(id, storedValues.get(`${id}\n${value}`));
+          if (!id.endsWith(".model")) storeCycled(personaList, id, value);
         },
         () => close(personaSummary(files, name, isReviewer)),
       );
@@ -215,11 +233,7 @@ export async function openSettingsScreen(ctx: ExtensionCommandContext, options: 
         getSelectListTheme(),
       );
       picker.onSelect = (item) => {
-        if (item.value === RESET_ID) {
-          writeSettingsFile(paths[scope] as string, {});
-          files[scope] = {};
-          stale = true;
-        }
+        if (item.value === RESET_ID) save(() => ({}));
         close("");
       };
       picker.onCancel = () => close();
@@ -265,7 +279,7 @@ export async function openSettingsScreen(ctx: ExtensionCommandContext, options: 
         (id, value) => {
           selectedId = id;
           // Rows with a submenu store their own value before it closes.
-          if (id in NUMBER_SETTINGS || id === "defaults.thinking") store(id, storedValues.get(`${id}\n${value}`));
+          if (id in NUMBER_SETTINGS || id === "defaults.thinking") storeCycled(list, id, value);
         },
         () => done(),
       );
